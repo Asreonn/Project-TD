@@ -1,6 +1,7 @@
 # Builds RuneCraft from the private source repo and publishes the result as a Release here.
 # Only built game files are published; no source code or project files enter this repository.
-# Needs one secret: SOURCE_TOKEN = fine-grained token with read-only "Contents" on Asreonn/runecraft-mvp.
+# While runecraft-mvp is private it needs one secret: SOURCE_TOKEN = fine-grained token with
+# read-only "Contents" on Asreonn/runecraft-mvp.
 name: Yeni sürüm derle / Build release
 
 on:
@@ -31,7 +32,7 @@ jobs:
         with:
           repository: Asreonn/runecraft-mvp
           ref: ${{ inputs.ref }}
-          token: ${{ secrets.SOURCE_TOKEN }}
+          token: ${{ secrets.SOURCE_TOKEN || github.token }}
           path: src
           fetch-depth: 1
           persist-credentials: false
