@@ -9,7 +9,7 @@ on:
     inputs:
       ref:
         description: "Kaynak dal veya commit (runecraft-mvp)"
-        default: "design-decisions-2026-12-11"
+        default: "release-setup-2026-12-17"
         required: true
       tag:
         description: "Sürüm etiketi (boş bırakılırsa tarih: v2026.12.17)"
