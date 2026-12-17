@@ -1,0 +1,97 @@
+# Builds RuneCraft from the private source repo and publishes the result as a Release here.
+# Only built game files are published; no source code or project files enter this repository.
+# Needs one secret: SOURCE_TOKEN = fine-grained token with read-only "Contents" on Asreonn/runecraft-mvp.
+name: Yeni sürüm derle / Build release
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Kaynak dal veya commit (runecraft-mvp)"
+        default: "design-decisions-2026-12-11"
+        required: true
+      tag:
+        description: "Sürüm etiketi (boş bırakılırsa tarih: v2026.12.17)"
+        default: ""
+        required: false
+
+permissions:
+  contents: write
+
+env:
+  GODOT_VERSION: "4.7.2"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Kaynağı al
+        uses: actions/checkout@v4
+        with:
+          repository: Asreonn/runecraft-mvp
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          path: src
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Godot ve dışa aktarma şablonları
+        run: |
+          set -euo pipefail
+          base="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+          mkdir -p "$RUNNER_TEMP/godot" && cd "$RUNNER_TEMP/godot"
+          curl -fsSL -o godot.zip "$base/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          unzip -q godot.zip && mv "Godot_v${GODOT_VERSION}-stable_linux.x86_64" godot
+          curl -fsSL -o templates.tpz "$base/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          dest="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          mkdir -p "$dest"
+          unzip -q -j templates.tpz templates/version.txt templates/linux_release.x86_64 \
+            templates/windows_release_x86_64.exe -d "$dest"
+          rm templates.tpz godot.zip
+          echo "GODOT=$RUNNER_TEMP/godot/godot" >> "$GITHUB_ENV"
+
+      - name: Dışa aktar (Linux, Windows)
+        working-directory: src
+        env:
+          GODOT_SILENCE_ROOT_WARNING: "1"
+        run: |
+          set -euo pipefail
+          grep -q '^name="Windows"' export_presets.cfg || { echo "export_presets.cfg has no Windows preset (merge release-setup-2026-12-17)"; exit 1; }
+          out="$RUNNER_TEMP/out"; mkdir -p "$out/linux" "$out/windows"
+          "$GODOT" --headless --path . --import > "$RUNNER_TEMP/import.log" 2>&1 || true
+          "$GODOT" --headless --path . --export-release Linux "$out/linux/RuneCraft.x86_64" > "$RUNNER_TEMP/linux.log" 2>&1
+          "$GODOT" --headless --path . --export-release Windows "$out/windows/RuneCraft.exe" > "$RUNNER_TEMP/windows.log" 2>&1
+          grep -h RUNTIME_ASSETS_EXPORT "$RUNNER_TEMP/linux.log" "$RUNNER_TEMP/windows.log"
+          test -s "$out/linux/RuneCraft.pck" && test -s "$out/windows/RuneCraft.pck"
+
+      - name: Paketi denetle
+        working-directory: src
+        env:
+          GODOT_SILENCE_ROOT_WARNING: "1"
+        run: |
+          set -euo pipefail
+          iso="$RUNNER_TEMP/iso"; mkdir -p "$iso"
+          "$GODOT" --headless --path "$iso" --main-pack "$RUNNER_TEMP/out/linux/RuneCraft.pck" \
+            --script res://scripts/dev/export_asset_probe.gd -- --out "$RUNNER_TEMP/probe.json" > "$RUNNER_TEMP/probe.log" 2>&1
+          grep "export asset checks passed" "$RUNNER_TEMP/probe.log"
+          timeout 600 "$GODOT" --headless --path "$iso" --main-pack "$RUNNER_TEMP/out/linux/RuneCraft.pck" \
+            res://main.tscn -- --seed 3 --world classic --quit-after 120 > "$RUNNER_TEMP/game.log" 2>&1 || true
+          if grep -E "SCRIPT ERROR|Parse Error" "$RUNNER_TEMP/game.log"; then exit 1; fi
+          echo "game run from pack: no script errors"
+
+      - name: Sürümü yayınla
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SRC_REF: ${{ inputs.ref }}
+          TAG_IN: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="${TAG_IN:-v$(date -u +%Y.%m.%d)}"
+          sha="$(git -C src rev-parse --short=8 HEAD)"
+          d="$RUNNER_TEMP/dist"; mkdir -p "$d"
+          (cd "$RUNNER_TEMP/out/windows" && zip -q -9 "$d/RuneCraft-${tag}-windows-x64.zip" RuneCraft.exe RuneCraft.pck)
+          (cd "$RUNNER_TEMP/out/linux" && chmod +x RuneCraft.x86_64 && tar -czf "$d/RuneCraft-${tag}-linux-x64.tar.gz" RuneCraft.x86_64 RuneCraft.pck)
+          (cd "$d" && sha256sum * > SHA256SUMS.txt)
+          notes="RuneCraft ${tag} (Godot ${GODOT_VERSION}, kaynak ${sha})"
+          gh release create "$tag" "$d"/* --repo "$GITHUB_REPOSITORY" --title "RuneCraft ${tag}" --notes "$notes"
